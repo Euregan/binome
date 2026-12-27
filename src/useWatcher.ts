@@ -4,7 +4,7 @@ import { useSession } from "./useSession.js";
 
 export const useWatcher = (folderToWatch: string, sessionPurpose: string) => {
   const { messages, reviewing, onFileUpdated, onFileCreated } =
-    useSession(sessionPurpose);
+    useSession(folderToWatch, sessionPurpose);
 
   useEffect(() => {
     let subscription: AsyncSubscription | null = null;

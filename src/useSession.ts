@@ -1,7 +1,6 @@
 import { CanUseTool, Options, query } from "@anthropic-ai/claude-agent-sdk";
 import { useEffect, useRef, useState } from "react";
-
-type FileEvent = "updated" | "created";
+import { createSnapshot, type FileEvent } from "./snapshot.js";
 
 // How long the files must stay untouched before a review starts
 const DEBOUNCE_MS = 500;
@@ -27,20 +26,10 @@ const options: Options = {
 const isNothingToSay = (comment: string) =>
   /^\W*nothing to say\W*$/i.test(comment);
 
-const describeChanges = (changes: Map<string, FileEvent>) =>
-  changes.size === 1
-    ? [...changes].map(
-        ([filepath, event]) => `This file just got ${event}: ${filepath}`
-      )[0]!
-    : [
-        "These files just changed, review them together:",
-        ...[...changes].map(([filepath, event]) => `- ${event}: ${filepath}`),
-      ].join("\n");
-
 const introduce = (workSubject: string) =>
   [
     `I am going to work on: ${workSubject}`,
-    "I will provide you with the changes as I make them",
+    "I will provide you with the changes as I make them, as diffs since your last review",
     "Review what I write, and point out anything you think could be improved",
     "Try to infer my intent from the changes, and do not point out things I will most likely work on next",
     "Do not hesitate to visit other files to better grasp the context of my task",
@@ -86,13 +75,14 @@ const ask = async (
   throw new Error("Claude stopped before finishing");
 };
 
-export const useSession = (workSubject: string) => {
+export const useSession = (folder: string, workSubject: string) => {
   const sessionId = useRef<null | string>(null);
   // Only one query may run at a time
   const busy = useRef(false);
   const pendingChanges = useRef(new Map<string, FileEvent>());
   const debounce = useRef<NodeJS.Timeout | undefined>(undefined);
 
+  const [snapshot] = useState(() => createSnapshot(folder));
   const [messages, setMessages] = useState<Array<string>>([]);
   const [reviewing, setReviewing] = useState(false);
 
@@ -153,7 +143,11 @@ export const useSession = (workSubject: string) => {
     pendingChanges.current = new Map();
 
     try {
-      await ask(describeChanges(changes), session, addMessage);
+      const description = await snapshot.describe(changes);
+      if (description) {
+        await ask(description.prompt, session, addMessage);
+        description.markReviewed();
+      }
     } catch (error) {
       // Newer events win, except that an unreviewed new file is still "created"
       for (const [filepath, event] of changes) {
