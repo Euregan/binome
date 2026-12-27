@@ -17,7 +17,7 @@ const describeError = (error: unknown) => {
 };
 
 export const useWatcher = (folderToWatch: string, sessionPurpose: string) => {
-  const { messages, reviewing, addMessage, onFileUpdated, onFileCreated } =
+  const { messages, status, addMessage, reply, onFileUpdated, onFileCreated } =
     useSession(folderToWatch, sessionPurpose);
   const { exit } = useApp();
 
@@ -115,5 +115,5 @@ export const useWatcher = (folderToWatch: string, sessionPurpose: string) => {
     return stop;
   }, []);
 
-  return { messages, reviewing };
+  return { messages, status, reply };
 };

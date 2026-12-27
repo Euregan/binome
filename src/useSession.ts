@@ -22,6 +22,8 @@ const options: Options = {
   canUseTool,
 };
 
+export type Message = { author: "claude" | "user"; text: string };
+
 // Matches the whole comment, so that one merely containing the words is kept
 const isNothingToSay = (comment: string) =>
   /^\W*nothing to say\W*$/i.test(comment);
@@ -40,6 +42,7 @@ const introduce = (workSubject: string) =>
     'Do not say fillers like "Nothing else stands out"',
     "You will not comment on issues covered by a linter, a compiler or automated tests",
     'Do not announce what you will do, like "Let me check ..."',
+    "I may reply to your comments or ask you questions. Answer briefly, and stick to what I decide in later reviews",
     "Reiterate what we are going to work on",
   ].join(". ");
 
@@ -80,15 +83,19 @@ export const useSession = (folder: string, workSubject: string) => {
   // Only one query may run at a time
   const busy = useRef(false);
   const pendingChanges = useRef(new Map<string, FileEvent>());
+  const pendingReplies = useRef<Array<string>>([]);
   const debounce = useRef<NodeJS.Timeout | undefined>(undefined);
 
   const [snapshot] = useState(() => createSnapshot(folder));
-  const [messages, setMessages] = useState<Array<string>>([]);
-  const [reviewing, setReviewing] = useState(false);
+  const [messages, setMessages] = useState<Array<Message>>([]);
+  const [status, setStatus] = useState<string | null>(null);
 
-  const addMessage = (message: string) => {
-    if (!isNothingToSay(message)) {
-      setMessages((messages) => messages.concat(message));
+  const addMessage = (text: string, author: Message["author"] = "claude") =>
+    setMessages((messages) => messages.concat({ author, text }));
+
+  const addComment = (comment: string) => {
+    if (!isNothingToSay(comment)) {
+      addMessage(comment);
     }
   };
 
@@ -103,38 +110,65 @@ export const useSession = (folder: string, workSubject: string) => {
     debounce.current = setTimeout(() => void run(), DEBOUNCE_MS);
   };
 
-  // Starts the session if there is none yet, reviews the pending changes otherwise
+  // Starts the session if there is none yet, otherwise sends the replies, then the changes
   const run = async () => {
     const session = sessionId.current;
 
     // When busy, the current run schedules another one once it is done
-    if (busy.current || (session && pendingChanges.current.size === 0)) {
+    if (
+      busy.current ||
+      (session &&
+        pendingReplies.current.length === 0 &&
+        pendingChanges.current.size === 0)
+    ) {
       return;
     }
 
+    const replying = session !== null && pendingReplies.current.length > 0;
+
     busy.current = true;
-    setReviewing(true);
+    setStatus(replying ? "Replying…" : session ? "Reviewing…" : "Starting…");
 
     try {
-      if (session) {
-        await reviewChanges(session);
-      } else {
+      if (!session) {
         sessionId.current = await ask(
           introduce(workSubject),
           null,
-          addMessage,
+          addComment,
         );
+      } else if (replying) {
+        await sendReplies(session);
+      } else {
+        await reviewChanges(session);
       }
       scheduleRun();
     } catch (error) {
       // Not scheduling a run here, as a lasting failure would retry forever
       const reason = error instanceof Error ? error.message : String(error);
+      const failure = replying
+        ? "Reply failed"
+        : session
+          ? "Review failed"
+          : "Could not start the session";
       addMessage(
-        `**${session ? "Review failed" : "Could not start the session"}:** ${reason}\n\nWill retry on your next change`,
+        `**${failure}:** ${reason}\n\nWill retry on your next change or reply`,
       );
     } finally {
       busy.current = false;
-      setReviewing(false);
+      setStatus(null);
+    }
+  };
+
+  const sendReplies = async (session: string) => {
+    const replies = pendingReplies.current;
+    pendingReplies.current = [];
+
+    try {
+      // Showing even "nothing to say", as a reply deserves an answer
+      await ask(`My reply: ${replies.join("\n\n")}`, session, addMessage);
+    } catch (error) {
+      pendingReplies.current = [...replies, ...pendingReplies.current];
+      throw error;
     }
   };
 
@@ -145,7 +179,7 @@ export const useSession = (folder: string, workSubject: string) => {
     try {
       const description = await snapshot.describe(changes);
       if (description) {
-        await ask(description.prompt, session, addMessage);
+        await ask(description.prompt, session, addComment);
         description.markReviewed();
       }
     } catch (error) {
@@ -167,10 +201,17 @@ export const useSession = (folder: string, workSubject: string) => {
     scheduleRun();
   };
 
+  const reply = (text: string) => {
+    addMessage(text, "user");
+    pendingReplies.current.push(text);
+    void run();
+  };
+
   return {
     messages,
-    reviewing,
+    status,
     addMessage,
+    reply,
     onFileUpdated: onFileEvent("updated"),
     onFileCreated: onFileEvent("created"),
   };

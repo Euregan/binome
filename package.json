@@ -4,7 +4,7 @@
   "description": "Peer programming with Claude",
   "bin": "./dist/cli.js",
   "scripts": {
-    "dev": "tsx --watch src/cli.tsx",
+    "dev": "node --watch --import tsx src/cli.tsx",
     "start": "tsx src/cli.tsx",
     "build": "tsc && chmod +x dist/cli.js"
   },
@@ -22,6 +22,7 @@
     "chalk": "^5.6.2",
     "diff": "^8.0.4",
     "ink": "^7.0.6",
+    "ink-text-input": "^6.0.0",
     "marked": "^15.0.12",
     "marked-terminal": "^7.3.0",
     "react": "^19.2.7"

@@ -37,6 +37,8 @@ try {
   await render(
     <Binome toWatch={folder} sessionPurpose={purpose.join(" ")} />,
   ).waitUntilExit();
+  // Ctrl+C only closes the interface, a running query would keep the process alive
+  process.exit(0);
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
 }
