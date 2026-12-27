@@ -1,10 +1,13 @@
-import { CanUseTool, query } from "@anthropic-ai/claude-agent-sdk";
+import { CanUseTool, Options, query } from "@anthropic-ai/claude-agent-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type FileEvent = "updated" | "created";
 
 // How long the files must stay untouched before a review starts
 const DEBOUNCE_MS = 500;
+
+// The reviewer must never be able to change anything
+const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
 
 const describeChanges = (changes: Map<string, FileEvent>) =>
   changes.size === 1
@@ -33,8 +36,8 @@ export const useSession = (workSubject: string) => {
         case "Read":
           setReadFiles(readFiles.add(input["file_path"] as string));
           return { behavior: "allow", updatedInput: input };
-        case "Bash":
         case "Grep":
+        case "Glob":
           return { behavior: "allow", updatedInput: input };
         default:
           console.error("tool not supported", toolName, input);
@@ -43,6 +46,15 @@ export const useSession = (workSubject: string) => {
     },
     [setReadFiles],
   );
+
+  const options: Options = {
+    pathToClaudeCodeExecutable: process.env["CLAUDE_CODE_PATH"] ?? "claude",
+    // Removes every other built-in tool, even those allowed by the user's settings
+    tools: READ_ONLY_TOOLS,
+    // Ignores the user's MCP servers, as their tools could have side effects
+    strictMcpConfig: true,
+    canUseTool,
+  };
 
   useEffect(() => {
     void new Promise(async () => {
@@ -62,11 +74,7 @@ export const useSession = (workSubject: string) => {
           'Do not announce what you will do, like "Let me check ..."',
           "Reiterate what we are going to work on",
         ].join(". "),
-        options: {
-          pathToClaudeCodeExecutable:
-            process.env["CLAUDE_CODE_PATH"] ?? "claude",
-          canUseTool,
-        },
+        options,
       })) {
         if (message.type === "result") {
           sessionId.current = message.session_id;
@@ -111,11 +119,7 @@ export const useSession = (workSubject: string) => {
 
     for await (const message of query({
       prompt: describeChanges(changes),
-      options: {
-        pathToClaudeCodeExecutable: process.env["CLAUDE_CODE_PATH"] ?? "claude",
-        resume: session,
-        canUseTool,
-      },
+      options: { ...options, resume: session },
     })) {
       if (message.type === "assistant" && message.message?.content) {
         for (const block of message.message.content) {
