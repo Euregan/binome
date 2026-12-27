@@ -1,11 +1,29 @@
 import { CanUseTool, query } from "@anthropic-ai/claude-agent-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+type FileEvent = "updated" | "created";
+
+// How long the files must stay untouched before a review starts
+const DEBOUNCE_MS = 500;
+
+const describeChanges = (changes: Map<string, FileEvent>) =>
+  changes.size === 1
+    ? [...changes].map(
+        ([filepath, event]) => `This file just got ${event}: ${filepath}`,
+      )[0]!
+    : [
+        "These files just changed, review them together:",
+        ...[...changes].map(([filepath, event]) => `- ${event}: ${filepath}`),
+      ].join("\n");
+
 export const useSession = (workSubject: string) => {
   const [readFiles, setReadFiles] = useState(new Set<string>());
 
   const sessionId = useRef<null | string>(null);
-  const ready = useRef(false);
+  // Only one query may run at a time, starting with the initial one
+  const busy = useRef(true);
+  const pendingChanges = useRef(new Map<string, FileEvent>());
+  const debounce = useRef<NodeJS.Timeout | undefined>(undefined);
 
   const [messages, setMessages] = useState<Array<string>>([]);
 
@@ -58,7 +76,6 @@ export const useSession = (workSubject: string) => {
           for (const block of message.message.content) {
             if ("text" in block) {
               setMessages((messages) => messages.concat(block.text));
-              ready.current = true;
             } else if ("name" in block) {
               console.log(`Tool: ${block.name}`);
             }
@@ -67,34 +84,60 @@ export const useSession = (workSubject: string) => {
           console.log(`Done: ${message.subtype}`);
         }
       }
+
+      busy.current = false;
+      scheduleReview();
     });
+
+    return () => clearTimeout(debounce.current);
   }, []);
 
-  const onFileEvent = (event: string) => (filepath: string) => {
+  const scheduleReview = () => {
+    clearTimeout(debounce.current);
+    debounce.current = setTimeout(() => void reviewChanges(), DEBOUNCE_MS);
+  };
+
+  const reviewChanges = async () => {
     const session = sessionId.current;
 
-    if (ready.current && session)
-      void new Promise(async () => {
-        for await (const message of query({
-          prompt: `This file just got ${event}: ${filepath}`,
-          options: {
-            pathToClaudeCodeExecutable:
-              process.env["CLAUDE_CODE_PATH"] ?? "claude",
-            resume: session,
-            canUseTool,
-          },
-        })) {
-          if (message.type === "assistant" && message.message?.content) {
-            for (const block of message.message.content) {
-              if ("text" in block) {
-                setMessages((messages) => messages.concat(block.text));
-              }
-            }
-          } else if (message.type === "result") {
-            console.log(`Done: ${message.subtype}`);
+    // When busy, the running query schedules another review once it is done
+    if (busy.current || !session || pendingChanges.current.size === 0) {
+      return;
+    }
+
+    busy.current = true;
+    const changes = pendingChanges.current;
+    pendingChanges.current = new Map();
+
+    for await (const message of query({
+      prompt: describeChanges(changes),
+      options: {
+        pathToClaudeCodeExecutable: process.env["CLAUDE_CODE_PATH"] ?? "claude",
+        resume: session,
+        canUseTool,
+      },
+    })) {
+      if (message.type === "assistant" && message.message?.content) {
+        for (const block of message.message.content) {
+          if ("text" in block) {
+            setMessages((messages) => messages.concat(block.text));
           }
         }
-      });
+      } else if (message.type === "result") {
+        console.log(`Done: ${message.subtype}`);
+      }
+    }
+
+    busy.current = false;
+    scheduleReview();
+  };
+
+  const onFileEvent = (event: FileEvent) => (filepath: string) => {
+    // A new file stays "created" even if it is updated before its review
+    if (pendingChanges.current.get(filepath) !== "created") {
+      pendingChanges.current.set(filepath, event);
+    }
+    scheduleReview();
   };
 
   return {
