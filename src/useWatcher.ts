@@ -1,5 +1,6 @@
 import watcher, { AsyncSubscription } from "@parcel/watcher";
 import { useEffect } from "react";
+import { ALWAYS_IGNORED, withoutGitignored } from "./ignored.js";
 import { useSession } from "./useSession.js";
 
 export const useWatcher = (folderToWatch: string, sessionPurpose: string) => {
@@ -11,18 +12,22 @@ export const useWatcher = (folderToWatch: string, sessionPurpose: string) => {
     let done = false;
 
     watcher
-      .subscribe(folderToWatch, (_error, events) => {
-        for (const event of events) {
-          switch (event.type) {
-            case "update":
-              onFileUpdated(event.path);
-              break;
-            case "create":
-              onFileCreated(event.path);
-              break;
+      .subscribe(
+        folderToWatch,
+        async (_error, events) => {
+          for (const event of await withoutGitignored(folderToWatch, events)) {
+            switch (event.type) {
+              case "update":
+                onFileUpdated(event.path);
+                break;
+              case "create":
+                onFileCreated(event.path);
+                break;
+            }
           }
-        }
-      })
+        },
+        { ignore: ALWAYS_IGNORED },
+      )
       .then((sub) => {
         if (done) {
           sub.unsubscribe();

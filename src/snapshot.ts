@@ -56,6 +56,10 @@ type Content =
 const readContent = async (filepath: string): Promise<Content> => {
   try {
     const stats = await stat(filepath);
+    // Folders have nothing to review, their files get their own events
+    if (stats.isDirectory()) {
+      return { type: "missing" };
+    }
     if (!stats.isFile() || stats.size > MAX_FILE_BYTES) {
       return { type: "unsupported" };
     }
@@ -112,7 +116,7 @@ export const createSnapshot = (folder: string) => {
         continue;
       }
       if (before === undefined && !listed.has(filepath)) {
-        descriptions.push(`${event}: ${filepath} (ignored file)`);
+        descriptions.push(`${event}: ${filepath} (no diff available)`);
         continue;
       }
       if (content.type === "unsupported") {
