@@ -37,15 +37,64 @@ const describeChanges = (changes: Map<string, FileEvent>) =>
         ...[...changes].map(([filepath, event]) => `- ${event}: ${filepath}`),
       ].join("\n");
 
+const introduce = (workSubject: string) =>
+  [
+    `I am going to work on: ${workSubject}`,
+    "I will provide you with the changes as I make them",
+    "Review what I write, and point out anything you think could be improved",
+    "Try to infer my intent from the changes, and do not point out things I will most likely work on next",
+    "Do not hesitate to visit other files to better grasp the context of my task",
+    "You will keep your comments short, concise and to the point",
+    "You will not use elaborate sentences to appear eloquent, you will not compliment me",
+    'If you have nothing to comment, say "nothing to say"',
+    'Only say "nothing to say" when you have no comment at all',
+    'Do not say fillers like "Nothing else stands out"',
+    "You will not comment on issues covered by a linter, a compiler or automated tests",
+    'Do not announce what you will do, like "Let me check ..."',
+    "Reiterate what we are going to work on",
+  ].join(". ");
+
+// Resolves with the session id, and throws however the query fails
+const ask = async (
+  prompt: string,
+  session: string | null,
+  onComment: (comment: string) => void,
+) => {
+  for await (const message of query({
+    prompt,
+    options: session ? { ...options, resume: session } : options,
+  })) {
+    // API errors also come as an assistant message, but the result reports them
+    if (message.type === "assistant" && !message.error) {
+      for (const block of message.message.content) {
+        if ("text" in block) {
+          onComment(block.text);
+        }
+      }
+    } else if (message.type === "result") {
+      if (message.subtype !== "success") {
+        throw new Error(message.errors.join(", ") || message.subtype);
+      }
+      // Usage limits and API errors are flagged as a "success"
+      if (message.is_error) {
+        throw new Error(message.result);
+      }
+      return message.session_id;
+    }
+  }
+
+  throw new Error("Claude stopped before finishing");
+};
+
 export const useSession = (workSubject: string) => {
   const sessionId = useRef<null | string>(null);
-  // Only one query may run at a time, starting with the initial one
-  const busy = useRef(true);
+  // Only one query may run at a time
+  const busy = useRef(false);
   const pendingChanges = useRef(new Map<string, FileEvent>());
   const debounce = useRef<NodeJS.Timeout | undefined>(undefined);
 
   const [messages, setMessages] = useState<Array<string>>([]);
-  const [reviewing, setReviewing] = useState(true);
+  const [reviewing, setReviewing] = useState(false);
 
   const addMessage = (message: string) => {
     if (!isNothingToSay(message)) {
@@ -54,84 +103,66 @@ export const useSession = (workSubject: string) => {
   };
 
   useEffect(() => {
-    void new Promise(async () => {
-      for await (const message of query({
-        prompt: [
-          `I am going to work on: ${workSubject}`,
-          "I will provide you with the changes as I make them",
-          "Review what I write, and point out anything you think could be improved",
-          "Try to infer my intent from the changes, and do not point out things I will most likely work on next",
-          "Do not hesitate to visit other files to better grasp the context of my task",
-          "You will keep your comments short, concise and to the point",
-          "You will not use elaborate sentences to appear eloquent, you will not compliment me",
-          'If you have nothing to comment, say "nothing to say"',
-          'Only say "nothing to say" when you have no comment at all',
-          'Do not say fillers like "Nothing else stands out"',
-          "You will not comment on issues covered by a linter, a compiler or automated tests",
-          'Do not announce what you will do, like "Let me check ..."',
-          "Reiterate what we are going to work on",
-        ].join(". "),
-        options,
-      })) {
-        if (message.type === "result") {
-          sessionId.current = message.session_id;
-        }
-
-        if (message.type === "assistant" && message.message?.content) {
-          for (const block of message.message.content) {
-            if ("text" in block) {
-              addMessage(block.text);
-            }
-          }
-        } else if (message.type === "result" && message.subtype !== "success") {
-          addMessage(`Session failed to start: ${message.subtype}`);
-        }
-      }
-
-      busy.current = false;
-      setReviewing(false);
-      scheduleReview();
-    });
+    void run();
 
     return () => clearTimeout(debounce.current);
   }, []);
 
-  const scheduleReview = () => {
+  const scheduleRun = () => {
     clearTimeout(debounce.current);
-    debounce.current = setTimeout(() => void reviewChanges(), DEBOUNCE_MS);
+    debounce.current = setTimeout(() => void run(), DEBOUNCE_MS);
   };
 
-  const reviewChanges = async () => {
+  // Starts the session if there is none yet, reviews the pending changes otherwise
+  const run = async () => {
     const session = sessionId.current;
 
-    // When busy, the running query schedules another review once it is done
-    if (busy.current || !session || pendingChanges.current.size === 0) {
+    // When busy, the current run schedules another one once it is done
+    if (busy.current || (session && pendingChanges.current.size === 0)) {
       return;
     }
 
     busy.current = true;
     setReviewing(true);
+
+    try {
+      if (session) {
+        await reviewChanges(session);
+      } else {
+        sessionId.current = await ask(
+          introduce(workSubject),
+          null,
+          addMessage,
+        );
+      }
+      scheduleRun();
+    } catch (error) {
+      // Not scheduling a run here, as a lasting failure would retry forever
+      const reason = error instanceof Error ? error.message : String(error);
+      addMessage(
+        `**${session ? "Review failed" : "Could not start the session"}:** ${reason}\n\nWill retry on your next change`,
+      );
+    } finally {
+      busy.current = false;
+      setReviewing(false);
+    }
+  };
+
+  const reviewChanges = async (session: string) => {
     const changes = pendingChanges.current;
     pendingChanges.current = new Map();
 
-    for await (const message of query({
-      prompt: describeChanges(changes),
-      options: { ...options, resume: session },
-    })) {
-      if (message.type === "assistant" && message.message?.content) {
-        for (const block of message.message.content) {
-          if ("text" in block) {
-            addMessage(block.text);
-          }
+    try {
+      await ask(describeChanges(changes), session, addMessage);
+    } catch (error) {
+      // Newer events win, except that an unreviewed new file is still "created"
+      for (const [filepath, event] of changes) {
+        if (event === "created" || !pendingChanges.current.has(filepath)) {
+          pendingChanges.current.set(filepath, event);
         }
-      } else if (message.type === "result" && message.subtype !== "success") {
-        addMessage(`Review failed: ${message.subtype}`);
       }
+      throw error;
     }
-
-    busy.current = false;
-    setReviewing(false);
-    scheduleReview();
   };
 
   const onFileEvent = (event: FileEvent) => (filepath: string) => {
@@ -139,7 +170,7 @@ export const useSession = (workSubject: string) => {
     if (pendingChanges.current.get(filepath) !== "created") {
       pendingChanges.current.set(filepath, event);
     }
-    scheduleReview();
+    scheduleRun();
   };
 
   return {
