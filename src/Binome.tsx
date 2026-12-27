@@ -8,7 +8,7 @@ type BinomeProps = {
 };
 
 export const Binome = ({ toWatch, sessionPurpose }: BinomeProps) => {
-  const { messages } = useWatcher(toWatch, sessionPurpose);
+  const { messages, reviewing } = useWatcher(toWatch, sessionPurpose);
 
   return (
     <Box flexDirection="column" gap={1} marginBottom={2}>
@@ -18,6 +18,7 @@ export const Binome = ({ toWatch, sessionPurpose }: BinomeProps) => {
           {message}
         </Markdown>
       ))}
+      {reviewing && <Text dimColor>Reviewing…</Text>}
     </Box>
   );
 };

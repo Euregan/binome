@@ -3,7 +3,8 @@ import { useEffect } from "react";
 import { useSession } from "./useSession.js";
 
 export const useWatcher = (folderToWatch: string, sessionPurpose: string) => {
-  const { messages, onFileUpdated, onFileCreated } = useSession(sessionPurpose);
+  const { messages, reviewing, onFileUpdated, onFileCreated } =
+    useSession(sessionPurpose);
 
   useEffect(() => {
     let subscription: AsyncSubscription | null = null;
@@ -38,5 +39,5 @@ export const useWatcher = (folderToWatch: string, sessionPurpose: string) => {
     };
   }, []);
 
-  return { messages };
+  return { messages, reviewing };
 };

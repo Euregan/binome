@@ -1,5 +1,5 @@
 import { CanUseTool, Options, query } from "@anthropic-ai/claude-agent-sdk";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type FileEvent = "updated" | "created";
 
@@ -9,10 +9,28 @@ const DEBOUNCE_MS = 500;
 // The reviewer must never be able to change anything
 const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
 
+const canUseTool: CanUseTool = async (toolName, input) =>
+  READ_ONLY_TOOLS.includes(toolName)
+    ? { behavior: "allow", updatedInput: input }
+    : { behavior: "deny", message: "Only reading files is allowed" };
+
+const options: Options = {
+  pathToClaudeCodeExecutable: process.env["CLAUDE_CODE_PATH"] ?? "claude",
+  // Removes every other built-in tool, even those allowed by the user's settings
+  tools: READ_ONLY_TOOLS,
+  // Ignores the user's MCP servers, as their tools could have side effects
+  strictMcpConfig: true,
+  canUseTool,
+};
+
+// Matches the whole comment, so that one merely containing the words is kept
+const isNothingToSay = (comment: string) =>
+  /^\W*nothing to say\W*$/i.test(comment);
+
 const describeChanges = (changes: Map<string, FileEvent>) =>
   changes.size === 1
     ? [...changes].map(
-        ([filepath, event]) => `This file just got ${event}: ${filepath}`,
+        ([filepath, event]) => `This file just got ${event}: ${filepath}`
       )[0]!
     : [
         "These files just changed, review them together:",
@@ -20,8 +38,6 @@ const describeChanges = (changes: Map<string, FileEvent>) =>
       ].join("\n");
 
 export const useSession = (workSubject: string) => {
-  const [readFiles, setReadFiles] = useState(new Set<string>());
-
   const sessionId = useRef<null | string>(null);
   // Only one query may run at a time, starting with the initial one
   const busy = useRef(true);
@@ -29,31 +45,12 @@ export const useSession = (workSubject: string) => {
   const debounce = useRef<NodeJS.Timeout | undefined>(undefined);
 
   const [messages, setMessages] = useState<Array<string>>([]);
+  const [reviewing, setReviewing] = useState(true);
 
-  const canUseTool = useCallback<CanUseTool>(
-    async (toolName, input) => {
-      switch (toolName) {
-        case "Read":
-          setReadFiles(readFiles.add(input["file_path"] as string));
-          return { behavior: "allow", updatedInput: input };
-        case "Grep":
-        case "Glob":
-          return { behavior: "allow", updatedInput: input };
-        default:
-          console.error("tool not supported", toolName, input);
-          return { behavior: "deny", message: "This is not supported yet" };
-      }
-    },
-    [setReadFiles],
-  );
-
-  const options: Options = {
-    pathToClaudeCodeExecutable: process.env["CLAUDE_CODE_PATH"] ?? "claude",
-    // Removes every other built-in tool, even those allowed by the user's settings
-    tools: READ_ONLY_TOOLS,
-    // Ignores the user's MCP servers, as their tools could have side effects
-    strictMcpConfig: true,
-    canUseTool,
+  const addMessage = (message: string) => {
+    if (!isNothingToSay(message)) {
+      setMessages((messages) => messages.concat(message));
+    }
   };
 
   useEffect(() => {
@@ -83,17 +80,16 @@ export const useSession = (workSubject: string) => {
         if (message.type === "assistant" && message.message?.content) {
           for (const block of message.message.content) {
             if ("text" in block) {
-              setMessages((messages) => messages.concat(block.text));
-            } else if ("name" in block) {
-              console.log(`Tool: ${block.name}`);
+              addMessage(block.text);
             }
           }
-        } else if (message.type === "result") {
-          console.log(`Done: ${message.subtype}`);
+        } else if (message.type === "result" && message.subtype !== "success") {
+          addMessage(`Session failed to start: ${message.subtype}`);
         }
       }
 
       busy.current = false;
+      setReviewing(false);
       scheduleReview();
     });
 
@@ -114,6 +110,7 @@ export const useSession = (workSubject: string) => {
     }
 
     busy.current = true;
+    setReviewing(true);
     const changes = pendingChanges.current;
     pendingChanges.current = new Map();
 
@@ -124,15 +121,16 @@ export const useSession = (workSubject: string) => {
       if (message.type === "assistant" && message.message?.content) {
         for (const block of message.message.content) {
           if ("text" in block) {
-            setMessages((messages) => messages.concat(block.text));
+            addMessage(block.text);
           }
         }
-      } else if (message.type === "result") {
-        console.log(`Done: ${message.subtype}`);
+      } else if (message.type === "result" && message.subtype !== "success") {
+        addMessage(`Review failed: ${message.subtype}`);
       }
     }
 
     busy.current = false;
+    setReviewing(false);
     scheduleReview();
   };
 
@@ -146,6 +144,7 @@ export const useSession = (workSubject: string) => {
 
   return {
     messages,
+    reviewing,
     onFileUpdated: onFileEvent("updated"),
     onFileCreated: onFileEvent("created"),
   };
