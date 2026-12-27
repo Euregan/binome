@@ -170,6 +170,7 @@ export const useSession = (folder: string, workSubject: string) => {
   return {
     messages,
     reviewing,
+    addMessage,
     onFileUpdated: onFileEvent("updated"),
     onFileCreated: onFileEvent("created"),
   };
