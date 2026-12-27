@@ -1,12 +1,19 @@
 {
   "name": "binome",
   "version": "0.1.12",
-  "description": "Peer programming with Claude",
+  "description": "Pair programming with Claude, where you are the one writing the code",
   "bin": "./dist/cli.js",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "node --watch --import tsx src/cli.tsx",
     "start": "tsx src/cli.tsx",
-    "build": "tsc && chmod +x dist/cli.js"
+    "build": "tsc && chmod +x dist/cli.js",
+    "test": "tsc -p test && TSX_TSCONFIG_PATH=test/tsconfig.json node --import tsx --test \"test/*.test.{ts,tsx}\""
   },
   "keywords": [],
   "author": "Valentin Manceaux-Panot",

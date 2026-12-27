@@ -4,10 +4,18 @@ import { accessSync, constants, statSync } from "node:fs";
 import { render } from "ink";
 import { Binome } from "./Binome.js";
 
-const fail = (message: string): never => {
+const USAGE = `Usage: binome <folder> <purpose>
+
+Claude reviews your changes to <folder> as you save them.
+<purpose> is what you are going to work on.
+
+Example: binome . "adding pagination to the search results"`;
+
+// Not an arrow function, for TypeScript to know that nothing runs after it
+function fail(message: string): never {
   console.error(message);
   process.exit(1);
-};
+}
 
 const checkFolder = (folder: string) => {
   if (!statSync(folder, { throwIfNoEntry: false })) {
@@ -25,11 +33,15 @@ const checkFolder = (folder: string) => {
 
 const [, , folder, ...purpose] = process.argv;
 
+if (folder === "--help" || folder === "-h") {
+  console.log(USAGE);
+  process.exit(0);
+}
 if (!folder) {
-  throw "You need to specify a folder to watch";
+  fail(`You need to specify a folder to watch\n\n${USAGE}`);
 }
 if (purpose.length === 0) {
-  throw "You need to specify the purpose of your session";
+  fail(`You need to specify the purpose of your session\n\n${USAGE}`);
 }
 checkFolder(folder);
 
